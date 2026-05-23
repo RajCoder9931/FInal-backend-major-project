@@ -176,26 +176,97 @@ router.get('/:id', protect, async (req, res) => {
 router.post('/', protect, authorize('hr', 'admin'), async (req, res) => {
   try {
     const {
-      role, company, logo, type, location, ctc, stipend,
-      minCGPA, deadline, description, driveId,
-      branches = [], requiredSkills = [],
+      role,
+      companyId,
+      logo,
+      type,
+      location,
+      ctc,
+      stipend,
+      minCGPA,
+      deadline,
+      description,
+      driveId,
+      branches = [],
+      requiredSkills = [],
     } = req.body;
+
+    // Find selected company
+    const selectedCompany = await prisma.company.findUnique({
+      where: { id: companyId },
+    });
+
+    if (!selectedCompany) {
+      return res.status(404).json({
+        message: 'Company not found',
+      });
+    }
+
+    // HR can create only own company jobs
+    if (req.user.role === 'hr') {
+      const hrProfile = await prisma.hrProfile.findUnique({
+        where: { userId: req.user.id },
+      });
+
+      if (!hrProfile) {
+        return res.status(404).json({
+          message: 'HR profile not found',
+        });
+      }
+
+      if (hrProfile.company !== selectedCompany.name) {
+        return res.status(403).json({
+          message: 'You can only create jobs for your own company',
+        });
+      }
+    }
 
     const job = await prisma.job.create({
       data: {
-        role, company, logo, type, location, ctc, stipend,
-        minCGPA:    parseFloat(minCGPA) || 0,
-        deadline, description, driveId,
+        role,
+        company: selectedCompany.name,
+        logo: selectedCompany.logoUrl || logo,
+        type,
+        location,
+        ctc,
+        stipend,
+
+        minCGPA: parseFloat(minCGPA) || 0,
+
+        deadline,
+        description,
+        driveId,
+
         postedById: req.user.id,
-        branches:   { create: branches.map((branch) => ({ branch })) },
-        skills:     { create: requiredSkills.map((skill) => ({ skill })) },
+
+        branches: {
+          create: branches.map((branch) => ({
+            branch,
+          })),
+        },
+
+        skills: {
+          create: requiredSkills.map((skill) => ({
+            skill,
+          })),
+        },
       },
-      include: { branches: true, skills: true },
+
+      include: {
+        branches: true,
+        skills: true,
+      },
     });
 
-    res.status(201).json({ message: 'Job posted successfully', job });
+    res.status(201).json({
+      message: 'Job posted successfully',
+      job,
+    });
+
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    res.status(500).json({
+      message: err.message,
+    });
   }
 });
 

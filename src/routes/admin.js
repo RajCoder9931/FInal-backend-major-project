@@ -9,7 +9,7 @@ const bcrypt  = require('bcryptjs');
 const prisma  = require('../lib/prisma');
 const { protect, authorize } = require('../middleware/auth');
 
-router.use(protect, authorize('admin'));
+router.use(protect, authorize('admin', 'hr'));
 
 // ── GET /api/admin/stats ──────────────────────────────────────────────────────
 router.get('/stats', async (req, res) => {
@@ -291,10 +291,48 @@ router.delete('/drives/:id', async (req, res) => {
 // ── GET /api/admin/companies ──────────────────────────────────────────────────
 router.get('/companies', async (req, res) => {
   try {
-    const companies = await prisma.company.findMany({ orderBy: { name: 'asc' } });
+
+    // HR can see only own company
+    if (req.user.role === 'hr') {
+
+      const hrProfile = await prisma.hrProfile.findUnique({
+        where: {
+          userId: req.user.id,
+        },
+      });
+
+      if (!hrProfile) {
+        return res.status(404).json({
+          message: 'HR profile not found',
+        });
+      }
+
+      const companies = await prisma.company.findMany({
+        where: {
+          name: hrProfile.company,
+        },
+
+        orderBy: {
+          name: 'asc',
+        },
+      });
+
+      return res.json(companies);
+    }
+
+    // Admin can see all companies
+    const companies = await prisma.company.findMany({
+      orderBy: {
+        name: 'asc',
+      },
+    });
+
     res.json(companies);
+
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    res.status(500).json({
+      message: err.message,
+    });
   }
 });
 
@@ -329,34 +367,92 @@ router.post(
   }
 );
 
-// ── PUT /api/admin/companies/:id/logo (Upload/replace company logo) ───────────
+// ── PUT /api/admin/companies/:id/logo ────────────────────────────────────────
 router.put(
   '/companies/:id/logo',
-  (req, res, next) => { req.uploadType = 'logo'; next(); },
+  (req, res, next) => {
+    req.uploadType = 'logo';
+    next();
+  },
+
   imageUpload.upload.single('logo'),
+
   async (req, res) => {
     try {
-      if (!req.file) return res.status(400).json({ message: 'No logo image uploaded' });
+
+      if (!req.file) {
+        return res.status(400).json({
+          message: 'No logo image uploaded',
+        });
+      }
+
+      const existing = await prisma.company.findUnique({
+        where: {
+          id: req.params.id,
+        },
+      });
+
+      if (!existing) {
+        return res.status(404).json({
+          message: 'Company not found',
+        });
+      }
+
+      // HR can update only own company logo
+      if (req.user.role === 'hr') {
+
+        const hrProfile = await prisma.hrProfile.findUnique({
+          where: {
+            userId: req.user.id,
+          },
+        });
+
+        if (!hrProfile) {
+          return res.status(404).json({
+            message: 'HR profile not found',
+          });
+        }
+
+        if (hrProfile.company !== existing.name) {
+          return res.status(403).json({
+            message: 'You can only update your own company logo',
+          });
+        }
+      }
 
       // Delete old logo
-      const existing = await prisma.company.findUnique({ where: { id: req.params.id } });
-      if (existing?.logoUrl) {
-        const oldPath = path.join(process.cwd(), existing.logoUrl);
-        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+      if (existing.logoUrl) {
+
+        const oldPath = path.join(
+          process.cwd(),
+          existing.logoUrl
+        );
+
+        if (fs.existsSync(oldPath)) {
+          fs.unlinkSync(oldPath);
+        }
       }
 
       const company = await prisma.company.update({
-        where: { id: req.params.id },
-        data:  { logoUrl: `/uploads/logos/${req.file.filename}` },
+        where: {
+          id: req.params.id,
+        },
+
+        data: {
+          logoUrl: `/uploads/logos/${req.file.filename}`,
+        },
       });
 
       res.json({
-        message: 'Company logo updated (200x200px recommended)',
+        message: 'Company logo updated successfully',
         logoUrl: company.logoUrl,
         company,
       });
+
     } catch (err) {
-      res.status(500).json({ message: err.message });
+      res.status(500).json({
+        message: err.message,
+      });
     }
   }
 );
@@ -364,14 +460,82 @@ router.put(
 // ── PUT /api/admin/companies/:id ──────────────────────────────────────────────
 router.put('/companies/:id', async (req, res) => {
   try {
-    const { name, logo, industry, location, website, description, contactName, contactEmail, contactPhone, status } = req.body;
-    const company = await prisma.company.update({
-      where: { id: req.params.id },
-      data:  { name, logo, industry, location, website, description, contactName, contactEmail, contactPhone, status },
+
+    const company = await prisma.company.findUnique({
+      where: {
+        id: req.params.id,
+      },
     });
-    res.json({ message: 'Company updated', company });
+
+    if (!company) {
+      return res.status(404).json({
+        message: 'Company not found',
+      });
+    }
+
+    // HR can update only own company
+    if (req.user.role === 'hr') {
+
+      const hrProfile = await prisma.hrProfile.findUnique({
+        where: {
+          userId: req.user.id,
+        },
+      });
+
+      if (!hrProfile) {
+        return res.status(404).json({
+          message: 'HR profile not found',
+        });
+      }
+
+      if (hrProfile.company !== company.name) {
+        return res.status(403).json({
+          message: 'You can only update your own company',
+        });
+      }
+    }
+
+    const {
+      name,
+      logo,
+      industry,
+      location,
+      website,
+      description,
+      contactName,
+      contactEmail,
+      contactPhone,
+      status,
+    } = req.body;
+
+    const updatedCompany = await prisma.company.update({
+      where: {
+        id: req.params.id,
+      },
+
+      data: {
+        name,
+        logo,
+        industry,
+        location,
+        website,
+        description,
+        contactName,
+        contactEmail,
+        contactPhone,
+        status,
+      },
+    });
+
+    res.json({
+      message: 'Company updated',
+      company: updatedCompany,
+    });
+
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    res.status(500).json({
+      message: err.message,
+    });
   }
 });
 
